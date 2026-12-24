@@ -69,6 +69,7 @@ init([]) ->
         [gakudan, guardrail, block],
         [gakudan, budget, exceeded]
     ],
+    _ = telemetry:detach(?MODULE),
     ok = telemetry:attach_many(?MODULE, Events, fun ?MODULE:handle_event/4, undefined),
     {ok, #{subs => #{}, index_subs => []}}.
 
