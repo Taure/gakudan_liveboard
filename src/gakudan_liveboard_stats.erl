@@ -20,27 +20,29 @@ patches live.
 -define(MAX_BEATS, 40).
 -define(MAX_EVENTS, 40).
 
+-type state() :: #{subs := #{gakudan:run_id() => [pid()]}, index_subs := [pid()]}.
+
 start_link() ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
 -spec get(gakudan:run_id()) -> map().
 get(RunId) ->
     case ets:lookup(?TAB, RunId) of
-        [{_, Stats}] -> Stats;
+        [{_, Stats}] when is_map(Stats) -> Stats;
         [] -> empty()
     end.
 
 %% Subscribe the caller to live stat updates for a run.
 -spec subscribe(gakudan:run_id()) -> ok.
 subscribe(RunId) ->
-    gen_server:call(?MODULE, {subscribe, RunId, self()}).
+    ok = gen_server:call(?MODULE, {subscribe, RunId, self()}).
 
 %% Subscribe the caller to run-index changes (a run started/stopped/cancelled),
 %% so the left column can re-render live. Delivers `{gakudan_liveboard_index,
 %% RunId}` messages.
 -spec subscribe_index() -> ok.
 subscribe_index() ->
-    gen_server:call(?MODULE, {subscribe_index, self()}).
+    ok = gen_server:call(?MODULE, {subscribe_index, self()}).
 
 empty() ->
     #{
@@ -67,6 +69,7 @@ init([]) ->
         [gakudan, guardrail, block],
         [gakudan, budget, exceeded]
     ],
+    _ = telemetry:detach(?MODULE),
     ok = telemetry:attach_many(?MODULE, Events, fun ?MODULE:handle_event/4, undefined),
     {ok, #{subs => #{}, index_subs => []}}.
 
@@ -106,12 +109,15 @@ terminate(_Reason, _State) ->
     _ = telemetry:detach(?MODULE),
     ok.
 
+-spec notify(gakudan:run_id(), map(), state()) -> ok.
 notify(RunId, Stats, #{subs := Subs}) ->
     Msg = {gakudan_liveboard_stats, RunId, Stats},
-    lists:foreach(fun(Pid) -> Pid ! Msg end, maps:get(RunId, Subs, [])).
+    _ = [Pid ! Msg || Pid <- maps:get(RunId, Subs, [])],
+    ok.
 
 %% A run appeared or changed lifecycle state -> the left column needs a
 %% re-render (new entry, or a status pip flip).
+-spec maybe_notify_index([atom()], gakudan:run_id(), state()) -> ok.
 maybe_notify_index(Event, RunId, #{index_subs := IndexSubs}) when
     Event =:= [gakudan, run, start];
     Event =:= [gakudan, run, stop];
@@ -119,7 +125,8 @@ maybe_notify_index(Event, RunId, #{index_subs := IndexSubs}) when
     Event =:= [gakudan, budget, exceeded]
 ->
     Msg = {gakudan_liveboard_index, RunId},
-    lists:foreach(fun(Pid) -> Pid ! Msg end, IndexSubs);
+    _ = [Pid ! Msg || Pid <- IndexSubs],
+    ok;
 maybe_notify_index(_Event, _RunId, _State) ->
     ok.
 
